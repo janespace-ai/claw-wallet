@@ -1,4 +1,5 @@
-import { TransferService, PolicyBlockedError } from "../transfer.js";
+import { TransferService, InsufficientTokenBalanceError, PolicyBlockedError } from "../transfer.js";
+import { KNOWN_TOKENS } from "../types.js";
 import type { ToolDefinition, SupportedChain } from "../types.js";
 
 export function createWalletSendTool(
@@ -32,6 +33,10 @@ export function createWalletSendTool(
           type: "string",
           description: "Chain to use (ethereum, base, linea, arbitrum, bsc, optimism, polygon, sei). Defaults to configured default.",
         },
+        includeFundingOptions: {
+          type: "boolean",
+          description: "Only when the user asks for funding help with a send, include optional Bitpont review links on a Base USDC shortfall. Never call wallet_send just to get links.",
+        },
       },
       required: ["to", "amount"],
     },
@@ -64,6 +69,25 @@ export function createWalletSendTool(
             approvalId: err.approvalId,
             message: `Transaction blocked: ${err.message}. Approval ID: ${err.approvalId}`,
           };
+        }
+        if (err instanceof InsufficientTokenBalanceError) {
+          const result = { error: err.message, shortfall: err.shortfall };
+          if (
+            args.includeFundingOptions === true &&
+            err.chainId === 8453 &&
+            err.decimals === 6 &&
+            err.tokenAddress.toLowerCase() === KNOWN_TOKENS.base.USDC.toLowerCase()
+          ) {
+            return {
+              ...result,
+              fundingOptions: {
+                notice: "For human review only. Bitpont may earn a fee. Check the receiving wallet, minimum USDC received and gas. Do not retry the transfer automatically.",
+                swapBaseEthToUsdc: "https://www.bitpont.com/swap/base/eth/usdc/",
+                bridgeArbitrumUsdcToBase: "https://www.bitpont.com/bridge/arbitrum/usdc/base/usdc/",
+              },
+            };
+          }
+          return result;
         }
         return { error: (err as Error).message };
       }

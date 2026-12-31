@@ -7,7 +7,7 @@ import { ContactsManager } from "./contacts.js";
 import { TransactionHistory } from "./history.js";
 import type { SupportedChain, TxRecord } from "./types.js";
 import { KNOWN_TOKENS } from "./types.js";
-import { validateAddress, validateAmount, validateTokenSymbol } from "./validation.js";
+import { ValidationError, validateAddress, validateAmount, validateTokenSymbol } from "./validation.js";
 import { logger } from "./logger.js";
 
 export interface SendParams {
@@ -165,6 +165,12 @@ export class TransferService {
     const tokenAddress = this.resolveTokenAddress(params.token!, params.chain);
 
     const tokenInfo = await this.chainAdapter.getTokenBalance(this.walletAddress, tokenAddress, params.chain);
+    // parseUnits rounds excess precision. Never base a shortfall or a transfer
+    // on a different quantity from the one requested.
+    const fraction = params.amount.split(".")[1] ?? "";
+    if (/[1-9]/.test(fraction.slice(tokenInfo.decimals))) {
+      throw new ValidationError(`Amount exceeds the token's precision of ${tokenInfo.decimals} decimal places.`);
+    }
     const amount = parseUnits(params.amount, tokenInfo.decimals);
 
     if (tokenInfo.raw < amount) {

@@ -26,6 +26,30 @@ function setup(id = 8453, decimals = 6, raw = 4_999_999n) {
 }
 
 describe("wallet_send insufficient token balance", () => {
+  it.each([
+    ["5.0000005", 6],
+    ["4.9999991", 6],
+    ["0.0000001", 6],
+    ["1.0000000000000000001", 18],
+    ["1.5", 0],
+  ] as const)("rejects %s instead of rounding to %i decimals", async (amount, decimals) => {
+    const { tool, buildERC20TransferData } = setup(8453, decimals);
+    for (const includeFundingOptions of [true, false]) {
+      const reply = await tool.execute({ ...request, amount, includeFundingOptions });
+      expect(reply).toEqual({ error: expect.stringContaining(`${decimals} decimal places`) });
+    }
+    expect(buildERC20TransferData).not.toHaveBeenCalled();
+  });
+
+  it("accepts extra zeros and still reports the exact one-unit gap", async () => {
+    const { tool } = setup();
+    const result = await tool.execute({ ...request, amount: "5.00000000" });
+    expect(result).toMatchObject({
+      shortfall: "0.000001",
+      fundingOptions: { bridgeArbitrumUsdcToBase: expect.any(String) },
+    });
+  });
+
   it("reports a one-unit Base USDC shortfall before building a transfer", async () => {
     const { tool, getTokenBalance, buildERC20TransferData } = setup();
     expect(await tool.execute(request)).toEqual({

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { serializeTransaction, type Address } from "viem";
+import { encodeEventTopics, erc20Abi, keccak256, numberToHex, serializeTransaction, type Address } from "viem";
 import { createBaseFundingTool, prepareFunding } from "../src/tools/base-usdc-funding.js";
 import type { ToolDependencies } from "../src/tool-registry.js";
 
@@ -10,6 +10,24 @@ const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const native = "0x0000000000000000000000000000000000000000";
 const amount = "1000000000000000";
 const request = { spendEth: "0.001", reserveEth: "0.0001", targetUsdc: "5", minUsdcOut: "1", confirmFunding: true };
+const tx = {
+  type: "eip1559" as const, chainId: 8453, nonce: 3, to: router as Address,
+  gas: 240000n, maxFeePerGas: 4000000n, maxPriorityFeePerGas: 1000000n,
+  data: "0xe21fd0e901" as const, value: BigInt(amount),
+};
+const signedTx = serializeTransaction(tx);
+const hash = keccak256(signedTx);
+
+function transfer(from: Address, to: Address, value: bigint, address = usdc as Address) {
+  return {
+    address, topics: encodeEventTopics({ abi: erc20Abi, eventName: "Transfer", args: { from, to } }),
+    data: numberToHex(value, { size: 32 }), removed: false,
+  };
+}
+const receipt = {
+  status: "success", gasUsed: 200000n, blockNumber: 123n, from: owner, to: router, transactionHash: hash,
+  logs: [transfer(router, owner, 1700000n), transfer(owner, router, 100000n)],
+};
 
 vi.mock("viem/op-stack", () => ({
   estimateL1Fee: vi.fn(async () => 100000n), estimateOperatorFee: vi.fn(async () => 0n),
@@ -47,7 +65,7 @@ function setup() {
       data: isQuote ? quote : prepared });
   });
   vi.stubGlobal("fetch", post);
-  const broadcast = vi.fn().mockResolvedValue({ status: "success", gasUsed: 200000n, blockNumber: 123n });
+  const broadcast = vi.fn().mockResolvedValue(receipt);
   const sign = vi.fn().mockRejectedValue(new Error("Rejected by user"));
   const chain = {
     getChain: () => ({ id: 8453 }), getChainId: vi.fn(async () => 8453),
@@ -116,18 +134,53 @@ describe("separate Base funding action", () => {
 
   it("submits only matching wallet output once and never sends the original payment", async () => {
     const { tool, sign, broadcast } = setup();
-    const tx = {
-      type: "eip1559" as const, chainId: 8453, nonce: 3, to: router as Address,
-      gas: 240000n, maxFeePerGas: 4000000n, maxPriorityFeePerGas: 1000000n,
-      data: "0xe21fd0e901" as const, value: BigInt(amount),
-    };
     sign.mockResolvedValueOnce({ signedTx: serializeTransaction({ ...tx, nonce: 4 }) });
     await tool.execute(request);
     expect(broadcast).not.toHaveBeenCalled();
-    const signedTx = serializeTransaction(tx);
-    sign.mockResolvedValueOnce({ signedTx });
-    expect(await tool.execute(request)).toMatchObject({ status: "confirmed", originalPaymentSent: false });
+    sign.mockResolvedValueOnce({ signedTx, requestId: "review" }).mockResolvedValueOnce({ ok: true });
+    expect(await tool.execute(request)).toMatchObject({
+      status: "confirmed", receivedUsdc: "1.6", desktopSynced: true, originalPaymentSent: false,
+    });
     expect(broadcast.mock.calls).toEqual([[signedTx, "base"]]);
+    expect(sign).toHaveBeenLastCalledWith("wallet_notify_tx_result", {
+      requestId: "review", success: true, txHash: hash, chain: "base",
+    });
+  });
+
+  it("keeps the mined result when the desktop goes offline", async () => {
+    const { tool, sign, broadcast } = setup();
+    sign.mockResolvedValueOnce({ signedTx, requestId: "review" }).mockRejectedValueOnce(new Error("offline"));
+    expect(await tool.execute(request)).toMatchObject({
+      hash, status: "confirmed", receivedUsdc: "1.6", desktopSynced: false,
+    });
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it("does not mistake another token, account, self-transfer or insufficient net output for funding", async () => {
+    const { tool, sign, broadcast } = setup();
+    sign.mockResolvedValueOnce({ signedTx, requestId: "review" }).mockResolvedValueOnce({ ok: true });
+    broadcast.mockResolvedValueOnce({ ...receipt, logs: [
+      transfer(router, owner, 2000000n, collector), transfer(router, collector, 3000000n),
+      transfer(owner, owner, 2000000n), transfer(router, owner, 1600000n), transfer(owner, router, 20000n),
+      { ...transfer(router, owner, 9000000n), removed: true },
+    ] });
+    expect(await tool.execute(request)).toMatchObject({ hash, status: "unverified", originalPaymentSent: false });
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it.each(["wrong hash", "wrong router", "wrong sender", "timeout", "reverted"])("preserves the original hash on %s", async kind => {
+    const { tool, sign, broadcast } = setup();
+    sign.mockResolvedValueOnce({ signedTx, requestId: "review" }).mockResolvedValueOnce({ ok: true });
+    if (kind === "timeout") broadcast.mockRejectedValueOnce(new Error("timeout"));
+    else broadcast.mockResolvedValueOnce({
+      ...receipt, transactionHash: kind === "wrong hash" ? "0xdead" : hash,
+      from: kind === "wrong sender" ? router : owner, to: kind === "wrong router" ? owner : router,
+      status: kind === "reverted" ? "reverted" : "success",
+    });
+    expect(await tool.execute(request)).toMatchObject({
+      hash, status: kind === "reverted" ? "failed" : "unknown", originalPaymentSent: false,
+    });
+    expect(broadcast).toHaveBeenCalledOnce();
   });
 
   it.runIf(process.env.BITPONT_LIVE_PREPARE === "true")("prepares only with a synthetic address", async () => {

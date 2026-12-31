@@ -1,6 +1,6 @@
 import {
   formatEther, formatUnits, isAddress, keccak256, parseTransaction, parseUnits, recoverTransactionAddress,
-  type Address, type Hex,
+  erc20Abi, parseEventLogs, type Address, type Hex, type Log, type TransactionReceipt,
 } from "viem";
 import { estimateL1Fee, estimateOperatorFee } from "viem/op-stack";
 import type { ToolDependencies } from "../tool-registry.js";
@@ -83,6 +83,21 @@ export async function prepareFunding(owner: Address, spend: bigint, floor: bigin
   return { data: tx.data as Hex, minimum: preparedMin, expiresAt, fee, usd: Math.max(route.inputUSD, data.route.inputUSD) };
 }
 
+// A router receipt alone cannot establish what the paired account received.
+// Count only this asset and owner, net of any outgoing transfers in the same call.
+export function receivedBaseUsdc(owner: Address, logs: Log[]) {
+  const transfers = parseEventLogs({
+    abi: erc20Abi, eventName: "Transfer", strict: true,
+    logs: logs.filter(log => !log.removed && log.address.toLowerCase() === usdc),
+  });
+  let net = 0n;
+  for (const { args } of transfers) {
+    if (args.to.toLowerCase() === owner.toLowerCase()) net += args.value;
+    if (args.from.toLowerCase() === owner.toLowerCase()) net -= args.value;
+  }
+  return net;
+}
+
 export function createBaseFundingTool(deps: ToolDependencies): ToolDefinition {
   let pending = false;
   return {
@@ -149,7 +164,7 @@ export function createBaseFundingTool(deps: ToolDependencies): ToolDefinition {
         const signed = await deps.walletConnection.sendToWallet("sign_base_usdc_swap", {
           data: plan.data, value: spend.toString(), minimum: plan.minimum.toString(), expiresAt: plan.expiresAt,
           gas: gas.toString(), maxFeePerGas: maxFee.toString(), maxPriorityFeePerGas: tip.toString(), nonce,
-        }) as { signedTx: `0x02${string}` };
+        }) as { signedTx: `0x02${string}`; requestId: string };
         requireValid(signed.signedTx?.startsWith("0x02"), "Expected a reviewed Base transaction");
         const parsed = parseTransaction(signed.signedTx);
         const sender = await recoverTransactionAddress({ serializedTransaction: signed.signedTx });
@@ -160,17 +175,35 @@ export function createBaseFundingTool(deps: ToolDependencies): ToolDefinition {
           !parsed.accessList?.length && parsed.gas === gas && parsed.maxFeePerGas === maxFee && parsed.maxPriorityFeePerGas === tip,
           "Review expired or transaction changed");
         const hash = keccak256(signed.signedTx);
+        const result = { hash, minimumUsdc: formatUnits(plan.minimum, 6), originalPaymentSent: false };
+        let receipt: TransactionReceipt;
         try {
-          const receipt = await chain.broadcastTransaction(signed.signedTx, "base");
-          const status = receipt.status === "success" ? "confirmed" : "failed";
-          deps.history.addRecord({
-            hash, direction: "sent", from: owner, to: router, amount: formatEther(spend), token: "ETH",
-            chain: "base", status, blockNumber: receipt.blockNumber, gasUsed: receipt.gasUsed, timestamp: Date.now(),
-          });
-          return { hash, status, minimumUsdc: formatUnits(plan.minimum, 6), originalPaymentSent: false };
+          receipt = await chain.broadcastTransaction(signed.signedTx, "base");
+          requireValid(receipt.transactionHash.toLowerCase() === hash &&
+            receipt.from.toLowerCase() === owner.toLowerCase() && receipt.to?.toLowerCase() === router &&
+            (receipt.status === "success" || receipt.status === "reverted"));
         } catch {
-          return { hash, status: "unknown", message: "Check the transaction on Base before another attempt. Do not retry." };
+          return { ...result, status: "unknown", message: "Check this hash on Base. Do not repeat the swap." };
         }
+
+        const success = receipt.status === "success";
+        deps.history.addRecord({
+          hash, direction: "sent", from: owner, to: router, amount: formatEther(spend), token: "ETH",
+          chain: "base", status: success ? "confirmed" : "failed", blockNumber: receipt.blockNumber,
+          gasUsed: receipt.gasUsed, timestamp: Date.now(),
+        });
+        // Keep desktop history tied to the exact approval. A disconnected desktop
+        // must never turn a mined transaction into a failed or retryable send.
+        const desktopSynced = await deps.walletConnection.sendToWallet("wallet_notify_tx_result", {
+          requestId: signed.requestId, success, txHash: hash, chain: "base",
+        }).then(reply => (reply as { ok?: boolean })?.ok === true, () => false);
+        if (!success) return { ...result, status: "failed", desktopSynced };
+        const net = receivedBaseUsdc(owner, receipt.logs);
+        if (net < plan.minimum) return {
+          ...result, status: "unverified", desktopSynced,
+          message: "The swap was mined but the minimum USDC credit could not be verified. Check the hash and balance. Do not retry.",
+        };
+        return { ...result, status: "confirmed", desktopSynced, receivedUsdc: formatUnits(net, 6) };
       } catch (error) {
         return { error: error instanceof Error ? error.message : "Funding unavailable" };
       } finally {

@@ -20,11 +20,15 @@ export default {
         name: tool.name,
         description: tool.description,
         parameters: tool.parameters,
-        execute: async (args: Record<string, unknown>) => {
+        execute: async (_toolCallId: string, args: Record<string, unknown>) => {
           await initPromise; // ensure pairing data loaded before first call
-          return tool.execute(args);
+          const details = await tool.execute(args);
+          const text = JSON.stringify(details, (_key, value) =>
+            typeof value === "bigint" ? value.toString() : value
+          );
+          return { content: [{ type: "text", text: text ?? "null" }], details };
         },
-      } as AnyAgentTool);
+      } satisfies AnyAgentTool);
     }
   },
 };

@@ -35,6 +35,7 @@ describe('Account Data Isolation', () => {
         method TEXT NOT NULL,
         tx_to TEXT,
         tx_value TEXT,
+        tx_amount_human TEXT,
         tx_token TEXT NOT NULL,
         tx_chain TEXT NOT NULL,
         estimated_usd REAL DEFAULT 0,

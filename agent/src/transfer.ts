@@ -1,5 +1,5 @@
 import type { Address, Hex } from "viem";
-import { parseEther, parseUnits } from "viem";
+import { formatUnits, parseEther, parseUnits } from "viem";
 import { ChainAdapter } from "./chain.js";
 import { WalletConnection } from "./wallet-connection.js";
 import { PolicyEngine } from "./policy.js";
@@ -7,7 +7,7 @@ import { ContactsManager } from "./contacts.js";
 import { TransactionHistory } from "./history.js";
 import type { SupportedChain, TxRecord } from "./types.js";
 import { KNOWN_TOKENS } from "./types.js";
-import { validateAddress, validateAmount, validateTokenSymbol } from "./validation.js";
+import { ValidationError, validateAddress, validateAmount, validateTokenSymbol } from "./validation.js";
 import { logger } from "./logger.js";
 
 export interface SendParams {
@@ -165,12 +165,22 @@ export class TransferService {
     const tokenAddress = this.resolveTokenAddress(params.token!, params.chain);
 
     const tokenInfo = await this.chainAdapter.getTokenBalance(this.walletAddress, tokenAddress, params.chain);
+    // parseUnits rounds excess precision. Never base a shortfall or a transfer
+    // on a different quantity from the one requested.
+    const fraction = params.amount.split(".")[1] ?? "";
+    if (/[1-9]/.test(fraction.slice(tokenInfo.decimals))) {
+      throw new ValidationError(`Amount exceeds the token's precision of ${tokenInfo.decimals} decimal places.`);
+    }
     const amount = parseUnits(params.amount, tokenInfo.decimals);
 
     if (tokenInfo.raw < amount) {
-      throw new Error(
+      throw new InsufficientTokenBalanceError(
         `Insufficient ${tokenInfo.symbol} balance on ${params.chain}. Available: ${tokenInfo.formatted}, needed: ${params.amount}. ` +
-        `Tip: Check balances on other chains with wallet_balance and consider bridging funds.`
+        `Tip: Check balances on other chains with wallet_balance and consider bridging funds.`,
+        this.chainAdapter.getChain(params.chain).id,
+        tokenAddress,
+        tokenInfo.decimals,
+        formatUnits(amount - tokenInfo.raw, tokenInfo.decimals)
       );
     }
 
@@ -320,6 +330,19 @@ export class TransferService {
     throw new Error(
       `Unknown token "${tokenOrAddress}" on ${chain}. Use a contract address instead.`
     );
+  }
+}
+
+export class InsufficientTokenBalanceError extends Error {
+  constructor(
+    message: string,
+    readonly chainId: number,
+    readonly tokenAddress: Address,
+    readonly decimals: number,
+    readonly shortfall: string
+  ) {
+    super(message);
+    this.name = "InsufficientTokenBalanceError";
   }
 }
 

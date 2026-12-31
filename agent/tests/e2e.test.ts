@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -26,8 +26,10 @@ describe("claw-wallet E2E (Phase 2 — no local signer)", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it("1. all 19 tools are registered (Phase 2: includes wallet_pair)", () => {
+  it("1. registers the standard tools without funding by default", () => {
+    vi.stubEnv("CLAW_WALLET_BITPONT_FUNDING", undefined);
     const tools = wallet.getTools();
+    vi.unstubAllEnvs();
     const toolNames = tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([
       "wallet_address", "wallet_approval_approve", "wallet_approval_list",
@@ -35,9 +37,16 @@ describe("claw-wallet E2E (Phase 2 — no local signer)", () => {
       "wallet_contacts_add", "wallet_contacts_list", "wallet_contacts_remove",
       "wallet_contacts_resolve", "wallet_create", "wallet_estimate_gas",
       "wallet_history", "wallet_import", "wallet_pair", "wallet_policy_get",
-      "wallet_policy_set", "wallet_send", "wallet_sign_typed_data",
+      "wallet_policy_set", "wallet_read_contract", "wallet_send", "wallet_sign_typed_data",
     ]);
     console.log(`  Tools registered: ${tools.length}`);
+  });
+
+  it("registers exactly one separate funding tool on operator opt-in", () => {
+    vi.stubEnv("CLAW_WALLET_BITPONT_FUNDING", "true");
+    const tools = wallet.getTools();
+    vi.unstubAllEnvs();
+    expect(tools.filter(tool => tool.name === "wallet_fund_base_usdc")).toHaveLength(1);
   });
 
   it("2. wallet_create — returns guidance to use Desktop Wallet App", async () => {

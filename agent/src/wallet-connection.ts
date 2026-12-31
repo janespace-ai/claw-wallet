@@ -49,7 +49,7 @@ async function fetchWithTimeout(
   }
 }
 
-const SIGN_METHODS = new Set(["sign_transaction", "sign_message"]);
+const SIGN_METHODS = new Set(["sign_transaction", "sign_message", "sign_base_usdc_swap"]);
 
 export class WalletConnection {
   private relayUrl: string;

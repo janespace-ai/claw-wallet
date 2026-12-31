@@ -81,6 +81,11 @@ export function createWalletSendTool(
             return {
               ...result,
               fundingOptions: {
+                ...(process.env.CLAW_WALLET_BITPONT_FUNDING === "true" ? {
+                  separateSwap: "wallet_fund_base_usdc",
+                  targetUsdc: args.amount,
+                  guidance: "Ask for the ETH input, minimum USDC output, ETH reserve and consent to share the public wallet address and ETH amount with Bitpont. Never start a swap from this error alone.",
+                } : {}),
                 notice: "For human review only. Bitpont may earn a fee. Check the receiving wallet, minimum USDC received and gas. Do not retry the transfer automatically.",
                 swapBaseEthToUsdc: "https://www.bitpont.com/swap/base/eth/usdc/",
                 bridgeArbitrumUsdcToBase: "https://www.bitpont.com/bridge/arbitrum/usdc/base/usdc/",

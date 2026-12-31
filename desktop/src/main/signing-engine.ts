@@ -18,6 +18,7 @@ interface DailyUsage {
 }
 
 interface PendingSignRequest {
+  interactiveUntil?: number;
   requestId: string;
   method: string;
   params: Record<string, unknown>;
@@ -134,7 +135,7 @@ export class SigningEngine {
     params: Record<string, unknown>,
     estimatedUSD: number,
     onNeedApproval: (req: PendingSignRequest) => void,
-    options?: { priceAvailable?: boolean; signingAccountIndex?: number },
+    options?: { priceAvailable?: boolean; signingAccountIndex?: number; interactiveUntil?: number },
   ): Promise<unknown> {
     const priceKnown =
       method !== "sign_transaction" || options?.priceAvailable === true;
@@ -159,7 +160,10 @@ export class SigningEngine {
         ? withinBudget && this.autoApproveWithinBudget
         : withinBudget;
 
-    if (canSilentSign) {
+    if (options?.interactiveUntil !== undefined && options.interactiveUntil <= Date.now()) {
+      throw new Error("Review expired");
+    }
+    if (canSilentSign && options?.interactiveUntil === undefined) {
       console.log(`[signing-engine] auto-approve within budget for requestId=${requestId}`);
       return this.signDirectly(method, params, estimatedUSD, requestId, true, options?.signingAccountIndex);
     }
@@ -167,6 +171,7 @@ export class SigningEngine {
     console.log(`[signing-engine] needs manual approval for requestId=${requestId} (withinBudget=${withinBudget})`);
     return new Promise((resolve, reject) => {
       const pending: PendingSignRequest = {
+        interactiveUntil: options?.interactiveUntil,
         requestId,
         method,
         params,
@@ -179,10 +184,12 @@ export class SigningEngine {
       pending.expiryTimer = setTimeout(() => {
         if (this.pendingRequests.has(requestId)) {
           this.pendingRequests.delete(requestId);
-          reject(new Error("Approval timeout: transaction expired after 10 minutes"));
+          reject(new Error(pending.interactiveUntil === undefined
+            ? "Approval timeout: transaction expired after 10 minutes" : "Approval timeout: swap expired"));
           this.onApprovalExpired?.(requestId);
         }
-      }, this.approvalTimeoutMs);
+      }, pending.interactiveUntil === undefined ? this.approvalTimeoutMs :
+        Math.min(this.approvalTimeoutMs, pending.interactiveUntil - Date.now()));
 
       this.pendingRequests.set(requestId, pending);
       onNeedApproval(pending);
@@ -200,7 +207,13 @@ export class SigningEngine {
     if (pending.expiryTimer) clearTimeout(pending.expiryTimer);
     this.pendingRequests.delete(requestId);
 
-    if (options?.trustRecipientAfterSuccess && pending.method === "sign_transaction") {
+    if (pending.interactiveUntil !== undefined &&
+        (pending.interactiveUntil <= Date.now() || this.isFrozen() || !this.keyManager.isUnlocked())) {
+      pending.reject(new Error("Review expired or wallet unavailable"));
+      return;
+    }
+
+    if (pending.interactiveUntil === undefined && options?.trustRecipientAfterSuccess && pending.method === "sign_transaction") {
       const name = options.trustRecipientName?.trim();
       if (!name) {
         throw new Error("Contact name is required when adding recipient as trusted after success");

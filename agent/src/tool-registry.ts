@@ -17,6 +17,7 @@ import {
   createWalletEstimateGasTool,
 } from "./tools/wallet-balance.js";
 import { createWalletSendTool } from "./tools/wallet-send.js";
+import { createBaseFundingTool } from "./tools/base-usdc-funding.js";
 import { createWalletContactsTools } from "./tools/wallet-contacts.js";
 import { createWalletPolicyTools } from "./tools/wallet-policy.js";
 import { createWalletApprovalTools } from "./tools/wallet-approval.js";
@@ -46,6 +47,7 @@ export function createAllTools(deps: ToolDependencies): ToolDefinition[] {
     createWalletBalanceTool(deps.chainAdapter, deps.getAddress, deps.defaultChain, deps.walletConnection),
     createWalletEstimateGasTool(deps.chainAdapter, deps.defaultChain),
     createWalletSendTool(deps.getTransferService, deps.defaultChain),
+    ...(process.env.CLAW_WALLET_BITPONT_FUNDING === "true" ? [createBaseFundingTool(deps)] : []),
     ...createWalletContactsTools(deps.walletConnection, deps.contacts, deps.defaultChain),
     ...createWalletPolicyTools(deps.policy),
     ...createWalletApprovalTools(deps.policy),

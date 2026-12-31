@@ -18,6 +18,7 @@ import {
 } from "../shared/e2ee-crypto.js";
 import { KeyManager } from "./key-manager.js";
 import { SigningEngine } from "./signing-engine.js";
+import { reviewBaseUsdc } from "./base-usdc-review.js";
 import { SecurityMonitor } from "./security-monitor.js";
 import type { PriceService } from "./price-service.js";
 import { estimateSignTransactionUsd, getSignTransactionTransferDisplay, getApproveDisplayAmount } from "./tx-usd-estimate.js";
@@ -674,8 +675,21 @@ export class RelayAccountChannel {
     device.lastSeen = new Date().toISOString();
 
     const requestId = data.requestId as string;
-    const method = data.method as string;
-    const params = (data.params ?? {}) as Record<string, unknown>;
+    let method = data.method as string;
+    let params = (data.params ?? {}) as Record<string, unknown>;
+    let funding: ReturnType<typeof reviewBaseUsdc> | undefined;
+    if (method === "sign_base_usdc_swap") {
+      try {
+        const account = this.options.keyManager.getAddressForAccountIndex(this.options.accountIndex);
+        if (!account) throw new Error("Missing paired account");
+        funding = reviewBaseUsdc(params, account);
+        params = funding.params;
+        method = "sign_transaction";
+      } catch {
+        this.sendEncrypted(session, { requestId, error: "Invalid or expired Base swap", errorCode: "SIGN_ERROR" }, requestId);
+        return;
+      }
+    }
     let estimatedUSD: number;
     let priceAvailable: boolean;
     if (method === "sign_transaction") {
@@ -763,9 +777,9 @@ export class RelayAccountChannel {
             fromDevice: deviceId,
             sourceIP,
             withinBudget: false,
-            allowSaveTrustedContact: isTypedData ? false : allowSaveTrustedContact,
-            counterpartyContact: isTypedData ? null : counterpartyContact,
-            transferDisplay: isTypedData ? null : transferDisplay,
+            allowSaveTrustedContact: isTypedData || funding ? false : allowSaveTrustedContact,
+            counterpartyContact: isTypedData || funding ? null : counterpartyContact,
+            transferDisplay: funding?.display ?? (isTypedData ? null : transferDisplay),
             isUnlimitedApproval: isApproval
               ? (getApproveDisplayAmount(typeof params.data === "string" ? params.data : "")?.isUnlimited ?? false)
               : undefined,
@@ -782,7 +796,7 @@ export class RelayAccountChannel {
           };
           this.options.onTransactionRequest?.(txInfo);
         },
-        { priceAvailable, signingAccountIndex },
+        { priceAvailable, signingAccountIndex, interactiveUntil: funding?.expiresAt },
       );
 
       console.log(`[relay-bridge] handleSignRequest APPROVED requestId=${requestId} wsOpen=${this.ws?.readyState === WebSocket.OPEN}`);

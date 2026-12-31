@@ -77,6 +77,7 @@ On success: confirm pairing and show the wallet address.
 | `wallet_balance` | Check ETH / token balance | `token` (ETH·USDC·USDT), `chain` (base·ethereum) |
 | `wallet_estimate_gas` | Estimate gas before sending | `to`, `amount`, `chain` |
 | `wallet_send` | Send ETH or tokens | `to`, `amount`, `token`, `chain` |
+| `wallet_fund_base_usdc` | Optional Base ETH swap for the paired account, with mandatory desktop review | `targetUsdc`, `spendEth`, `minUsdcOut`, `reserveEth`, `confirmFunding` |
 | `wallet_history` | Transaction history | `limit`, `offset` |
 | `wallet_contacts_list` | List contacts | — |
 | `wallet_contacts_add` | Add contact (user confirms on desktop) | `name`, `address`, `chain` |
@@ -103,6 +104,16 @@ On success: confirm pairing and show the wallet address.
 5. wallet_send
 ```
 Always confirm recipient + amount with the user before calling `wallet_send`.
+
+### Optional funding when a payment needs more Base USDC
+
+The operator can enable `CLAW_WALLET_BITPONT_FUNDING=true` on the agent with the matching desktop build. Leave it unset to keep the standard tools. The funding tool is independent of `wallet_send`. Never start a transfer just to test a balance.
+
+1. Check the paired account's Base USDC balance against the intended payment. If the balance already covers the payment, stop.
+2. Ask the owner whether to swap native ETH on Base. Explain that [Bitpont](https://www.bitpont.com/swap/base/eth/usdc/) receives the public wallet address and ETH amount and can earn a [0.40% input fee](https://www.bitpont.com/fees/). The payment recipient is not shared.
+3. Use decimal strings for the owner's total USDC target, exact ETH input, minimum **new** USDC and ETH to leave after estimated fees. The minimum must cover the shortfall. Set `confirmFunding` only after the owner explicitly agrees. Never infer the budget from the available ETH.
+4. The desktop decodes the transaction and requires the owner to approve the swap separately. The displayed gas cap covers L2 execution. Base data and operator fees are estimated separately. Reject unexpected amounts, network or account. An older desktop cannot complete this request.
+5. After confirmation, check the USDC balance again. A swap does not pay the recipient. Never retry a swap or resume a payment automatically. For an unknown outcome, check the returned transaction hash before doing anything else.
 
 ### Add a contact
 ```

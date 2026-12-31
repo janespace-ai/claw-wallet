@@ -1,6 +1,6 @@
 /**
  * Integration tests: account-scoped SQLite queries after full `DatabaseService` migrations.
- * Complements `data-isolation.test.ts` (minimal schema) by exercising the real v1→v5 path.
+ * Complements `data-isolation.test.ts` (minimal schema) by exercising the real v1→v7 path.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -22,7 +22,7 @@ describe("Account-scoped queries (DatabaseService migrations)", () => {
     dbPath = path.join(os.tmpdir(), `wallet-account-scope-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
     dbService = DatabaseService.getInstance(dbPath);
     const ver = dbService.getDatabase().pragma("user_version", { simple: true }) as number;
-    expect(ver).toBe(5);
+    expect(ver).toBe(7);
 
     signingHistory = new SigningHistory(dbService);
     authorityStore = new WalletAuthorityStore(dbService);
@@ -43,6 +43,20 @@ describe("Account-scoped queries (DatabaseService migrations)", () => {
     } catch {
       /* ignore */
     }
+  });
+
+  it("keeps a rejected funding review on its own account with the displayed input", () => {
+    signingHistory.addRecord({
+      requestId: "base-funding", type: "rejected", method: "sign_transaction",
+      to: "0x6131b5fae19ea4f9d964eac0408e4408b66337b5", value: "1000000000000000",
+      amountToken: "0.001", token: "ETH", chain: "base", estimatedUSD: 1.6, accountIndex: 1,
+    });
+    expect(signingHistory.getRecordCount(0)).toBe(0);
+    expect(signingHistory.getRecordCount(1)).toBe(1);
+    const row = dbService.getDatabase().prepare(
+      "SELECT tx_amount_human, account_index FROM signing_history WHERE request_id = ?"
+    ).get("base-funding");
+    expect(row).toEqual({ tx_amount_human: "0.001", account_index: 1 });
   });
 
   it("keeps signing_history rows isolated with 120+ records across accounts", () => {

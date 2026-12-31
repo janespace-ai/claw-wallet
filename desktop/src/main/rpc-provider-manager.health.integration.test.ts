@@ -131,8 +131,12 @@ describe.skipIf(!loopbackHttpOk)("RPCProviderManager health checks (mock HTTP JS
       ]),
     );
 
-    await manager.manualHealthCheck(bad.url, CHAIN_ID);
     await manager.manualHealthCheck(good.url, CHAIN_ID);
+    for (const count of [1, 2, 3]) {
+      const failure = await manager.manualHealthCheck(bad.url, CHAIN_ID);
+      expect(failure.healthy).toBe(false);
+      expect(failure.consecutiveFailures).toBe(count);
+    }
 
     const p = await manager.getProvider(CHAIN_ID);
     const url = (p as unknown as { _getConnection: () => { url: string } })._getConnection().url;

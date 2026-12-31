@@ -32,7 +32,7 @@ describe("RPCProviderManager failover", () => {
     getBlockSpy.mockRestore();
   });
 
-  it("selects secondary RPC when primary health check fails", async () => {
+  it("switches after three consecutive failures and restores a recovered primary", async () => {
     const primary = rpcUrl("primary");
     const secondary = rpcUrl("secondary");
     const rpcs: RPCProvider[] = [
@@ -47,28 +47,46 @@ describe("RPCProviderManager failover", () => {
       return 12345;
     });
 
-    await manager.manualHealthCheck(primary, CHAIN_ID);
     await manager.manualHealthCheck(secondary, CHAIN_ID);
-
-    const selected = await manager.getProvider(CHAIN_ID);
-    expect(providerUrl(selected)).toBe(secondary);
+    for (const failures of [1, 2, 3]) {
+      const metrics = await manager.manualHealthCheck(primary, CHAIN_ID);
+      expect(metrics.consecutiveFailures).toBe(failures);
+      expect(providerUrl(await manager.getProvider(CHAIN_ID))).toBe(failures < 3 ? primary : secondary);
+    }
+    getBlockSpy.mockResolvedValue(12346);
+    const recovered = await manager.manualHealthCheck(primary, CHAIN_ID);
+    expect(recovered.consecutiveFailures).toBe(0);
+    expect(providerUrl(await manager.getProvider(CHAIN_ID))).toBe(primary);
   });
 
-  it("throws when all RPCs for the chain are unhealthy", async () => {
+  it("throws when the chain has no configured provider", async () => {
+    const manager = new RPCProviderManager(mockNetworkConfig([]));
+    await expect(manager.getProvider(CHAIN_ID)).rejects.toThrow(/No RPC providers configured/);
+  });
+
+  it("warns once and tries the highest priority RPC when all providers are down", async () => {
     const a = rpcUrl("a");
     const b = rpcUrl("b");
     const rpcs: RPCProvider[] = [
-      { url: a, priority: 0, custom: false },
       { url: b, priority: 1, custom: false },
+      { url: a, priority: 0, custom: false },
     ];
     const manager = new RPCProviderManager(mockNetworkConfig(rpcs));
 
-    getBlockSpy.mockRejectedValue(new Error("down"));
-
-    await manager.manualHealthCheck(a, CHAIN_ID);
+    getBlockSpy.mockResolvedValueOnce(12345).mockRejectedValue(new Error("down"));
     await manager.manualHealthCheck(b, CHAIN_ID);
 
-    await expect(manager.getProvider(CHAIN_ID)).rejects.toThrow(/All RPC providers/);
+    const notify = vi.spyOn(
+      manager as unknown as { notifyAllProvidersFailed(chainId: number): void },
+      "notifyAllProvidersFailed",
+    ).mockImplementation(() => {});
+    for (let i = 0; i < 3; i++) await manager.manualHealthCheck(a, CHAIN_ID);
+    expect(notify).not.toHaveBeenCalled();
+    expect(providerUrl(await manager.getProvider(CHAIN_ID))).toBe(b);
+    for (let i = 0; i < 4; i++) await manager.manualHealthCheck(b, CHAIN_ID);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(CHAIN_ID);
+    expect(providerUrl(await manager.getProvider(CHAIN_ID))).toBe(a);
   });
 
   it("among same priority, prefers lower-latency healthy RPC", async () => {
@@ -112,10 +130,19 @@ describe("RPCProviderManager failover", () => {
       return 1;
     });
 
+    getBlockSpy.mockResolvedValueOnce(12345);
     await manager.manualHealthCheck(primary, CHAIN_ID);
     await manager.manualHealthCheck(secondary, CHAIN_ID);
+    const original = await manager.getProvider(CHAIN_ID);
+    expect(providerUrl(original)).toBe(primary);
+    for (let i = 0; i < 2; i++) {
+      await manager.manualHealthCheck(primary, CHAIN_ID);
+      expect(await manager.getProvider(CHAIN_ID)).toBe(original);
+    }
+    await manager.manualHealthCheck(primary, CHAIN_ID);
 
     const first = await manager.getProvider(CHAIN_ID);
+    expect(first).not.toBe(original);
     const second = await manager.getProvider(CHAIN_ID);
     expect(first).toBe(second);
     expect(providerUrl(first)).toBe(secondary);

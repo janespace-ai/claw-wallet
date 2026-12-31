@@ -58,9 +58,21 @@ describe("ContactsManager", () => {
       expect(result!.exact).toBe(true);
     });
 
-    it("returns null when requested chain does not match stored chain", () => {
+    it("resolves an EVM fallback without copying a trusted Base address into Ethereum", () => {
       manager.addContact("alice", { base: ADDR_A });
-      expect(manager.resolveContact("alice", "ethereum")).toBeNull();
+      manager.setTrustedOnChain("alice", "base", true);
+      expect(manager.resolveContact("alice", "ethereum")).toEqual({
+        address: ADDR_A, chain: "ethereum", exact: false,
+      });
+      const [stored] = manager.listContacts();
+      expect(stored.addresses).toEqual({ base: ADDR_A });
+      expect(stored.trustedOnChain).toEqual({ base: true });
+    });
+
+    it("does not fall back to an EVM address for an unsupported network", () => {
+      manager.addContact("alice", { base: ADDR_A });
+      // @ts-expect-error Simulate an unsupported chain supplied at runtime.
+      expect(manager.resolveContact("alice", "solana")).toBeNull();
     });
 
     it("returns null for unknown contact", () => {
